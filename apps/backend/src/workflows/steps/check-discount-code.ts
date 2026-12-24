@@ -1,5 +1,7 @@
 import { MedusaError } from "@medusajs/framework/utils"
 import { createStep, StepResponse } from "@medusajs/framework/workflows-sdk"
+import { findStaleCartPricesWorkflow } from "../find-stale-cart-prices"
+import { stalePriceMessage } from "../../utils/stale-prices"
 import { cartLines, loadCartForRules } from "../../utils/cart-summary"
 import {
   checkDiscountEligibility,
@@ -41,6 +43,11 @@ export const checkDiscountCodeStep = createStep(
         `Sign in to use ${entry.code}. It can be used once per account.`
       )
     }
+
+    // Never qualify a code against an old subtotal or a fallback MRP.
+    // The customer can remove a code even when a line is unavailable.
+    const { result: stale } = await findStaleCartPricesWorkflow(container).run({ input: { cart_id: input.cart_id } })
+    if (stale.length) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, stalePriceMessage(stale))
 
     const verdict = checkDiscountEligibility(entry, merchandiseSubtotal(cartLines(cart)))
     if (!verdict.ok) {

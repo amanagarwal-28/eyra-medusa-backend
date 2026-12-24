@@ -61,6 +61,7 @@ export type ValidatedRequest = {
     variant_id: string
     title: string
     price: number
+    mrp: number
     /** Replacement price less what was paid; positive when the customer pays more. */
     price_difference: number
     /** What the customer pays before the pickup: only the extra price, 0 when there is none. */
@@ -198,6 +199,7 @@ export const validateReturnRequestStep = createStep(
         variant_id: found.replacement.variant_id,
         title: found.replacement.title,
         price: found.replacement.price,
+        mrp: found.replacement.mrp,
         price_difference: difference,
         amount_due: difference >= 1 ? roundMoney(difference) : 0,
       }

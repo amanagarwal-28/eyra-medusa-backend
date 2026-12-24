@@ -25,6 +25,7 @@ export type SnapshotLine = {
   variant_id: string | null
   quantity: number
   unit_price_paise: number
+  mrp_paise?: number
 }
 
 /**
@@ -50,6 +51,7 @@ export type CartLineLike = {
   variant_id?: string | null
   quantity?: unknown
   unit_price?: unknown
+  compare_at_unit_price?: unknown
 }
 
 export type CartLike = {
@@ -103,6 +105,7 @@ export function snapshotLines(cart: CartLike): SnapshotLine[] {
       variant_id: line.variant_id ?? null,
       quantity: toNumber(line.quantity),
       unit_price_paise: toPaise(line.unit_price),
+      ...(line.compare_at_unit_price != null ? { mrp_paise: toPaise(line.compare_at_unit_price) } : {}),
     }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
@@ -115,7 +118,8 @@ export function sameLines(a: SnapshotLine[], b: SnapshotLine[]): boolean {
       line.id === other.id &&
       line.variant_id === other.variant_id &&
       line.quantity === other.quantity &&
-      line.unit_price_paise === other.unit_price_paise
+      line.unit_price_paise === other.unit_price_paise &&
+      (other.mrp_paise === undefined || line.mrp_paise === other.mrp_paise)
     )
   })
 }

@@ -50,6 +50,7 @@ export type CartSummary = {
     variant_title: string | null
     quantity: number
     unit_price: number
+    compare_at_unit_price: number | null
     subtotal: number
     thumbnail: string | null
     /** True for the free tote bag: not for the customer to change or remove. */
@@ -94,6 +95,7 @@ export type CartForRules = {
     variant_sku?: string | null
     quantity?: Amount
     unit_price?: Amount
+    compare_at_unit_price?: Amount
     subtotal?: Amount
     thumbnail?: string | null
   } | null)[]
@@ -143,6 +145,8 @@ export function summarizeCart(cart: RawCart): CartSummary {
     variant_title: line.variant_title ?? null,
     quantity: num(line.quantity),
     unit_price: num(line.unit_price),
+    compare_at_unit_price: num(line.compare_at_unit_price) > num(line.unit_price)
+      ? num(line.compare_at_unit_price) : null,
     subtotal: num(line.subtotal),
     thumbnail: line.thumbnail ?? null,
     complimentary: isToteLine(line),

@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto"
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
 import { ContainerRegistrationKeys, Modules, ProductStatus } from "@medusajs/framework/utils"
-import { createApiKeysWorkflow, createInventoryLevelsWorkflow, createProductsWorkflow } from "@medusajs/medusa/core-flows"
+import { createPriceListsWorkflow, deletePriceListsWorkflow, createApiKeysWorkflow, createInventoryLevelsWorkflow, createProductsWorkflow } from "@medusajs/medusa/core-flows"
 import finishReceivedReturnsJob from "../../src/jobs/finish-received-returns"
 import syncExchangePaymentsJob from "../../src/jobs/sync-exchange-payments"
 import { checkoutFlow } from "./helpers/checkout-flow"
@@ -476,6 +476,26 @@ medusaIntegrationTestRunner({
           expect(call.body.notes).toMatchObject({ return_request_id: row.id, order_id: placed.orderId })
           expect(storefront.callsTo("/api/returns/reverse-pickup")).toHaveLength(0)
           expect(storefront.callsTo("/api/whatsapp/send").some((c) => c.body.template === "exchange_payment_link")).toBe(true)
+        })
+
+        it("quotes an exchange from the native Sale price and stores the replacement MRP", async () => {
+          const placed = await delivered()
+          const { result } = await createPriceListsWorkflow(getContainer()).run({
+            input: { price_lists_data: [{
+              title: "Exchange sale", description: "test", type: "sale", status: "active",
+              prices: [{ variant_id: fx.variantByPrice[3000], currency_code: "inr", amount: 2200 }],
+            } as never] },
+          })
+          try {
+            const created: any = await request(exchangeBody(placed, await ringId(placed.orderId), fx.variantByPrice[3000]))
+            expect(created.ok).toBe(true)
+            const row = await get(created.data.return_request.id)
+            expect(Number(row.replacement_price)).toBe(2200)
+            expect(Number(row.amount_due)).toBe(200)
+            expect(row.items).toMatchObject([{ replacement_mrp: 3000 }])
+          } finally {
+            await deletePriceListsWorkflow(getContainer()).run({ input: { ids: [result[0].id] } })
+          }
         })
 
         it("starts directly, with no payment and no fee, when the replacement costs less or the same", async () => {

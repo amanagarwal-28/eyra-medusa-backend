@@ -1,5 +1,5 @@
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
-import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
+import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 import { createPriceListsWorkflow, deletePriceListsWorkflow } from "@medusajs/medusa/core-flows"
 import { PAYMENT_SNAPSHOT_MODULE } from "../../src/modules/payment-snapshot"
 import { checkoutFlow } from "./helpers/checkout-flow"
@@ -50,7 +50,7 @@ medusaIntegrationTestRunner({
 
       const variant = () => fx.variantByPrice[REGULAR]
 
-      const startSale = async (amount = SALE) => {
+      const startSale = async (amount = SALE, overrides: Record<string, unknown> = {}) => {
         const { result } = await createPriceListsWorkflow(getContainer()).run({
           input: {
             price_lists_data: [
@@ -59,6 +59,7 @@ medusaIntegrationTestRunner({
                 description: "integration",
                 type: "sale",
                 status: "active",
+                ...overrides,
                 prices: [{ amount, currency_code: "inr", variant_id: variant() }],
               } as never,
             ],
@@ -118,12 +119,13 @@ medusaIntegrationTestRunner({
         const query = getContainer().resolve(ContainerRegistrationKeys.QUERY)
         const { data } = await query.graph({
           entity: "order",
-          fields: ["id", "total", "items.unit_price", "items.variant_id", "items.quantity", "items.detail.quantity"],
+          fields: ["id", "metadata", "total", "items.unit_price", "items.compare_at_unit_price", "items.variant_id", "items.quantity", "items.detail.quantity"],
           filters: { id: orderId },
         })
         const order = data[0] as any
         return {
           total: Number(order.total),
+          pricingVersion: order.metadata?.eyra_pricing_version,
           probe: order.items.find((item: any) => item.variant_id === variant()),
         }
       }
@@ -140,6 +142,121 @@ medusaIntegrationTestRunner({
         )
       }
 
+      it("checks coupon thresholds against selling prices and rejects a stale cart", async () => {
+        const customer = await flow.customer()
+        const cartId = await flow.cart(customer.email, [{ variantId: variant(), quantity: 2 }])
+        await startSale()
+        const stale = await flow.applyCode(cartId, "EYRA350")
+        expect(stale.ok).toBe(false)
+        expect(stale.message).toContain("Prices in your cart have changed")
+        const summary = await flow.setMode(cartId, "prepaid")
+        expect(summary.totals.items_subtotal).toBe(2 * SALE)
+        expect((await flow.applyCode(cartId, "EYRA350")).ok).toBe(false)
+        expect((await flow.summary(cartId)).totals.discount_total).toBe(0)
+      })
+
+      it("protects native payment sessions for a cart created before the guard was enabled", async () => {
+        const customer = await flow.customer()
+        const cartId = await flow.cart(customer.email, [{ variantId: variant() }])
+        await prepare(cartId, customer.email)
+        const collection = await flow.must(api.post("/store/payment-collections", { cart_id: cartId }, { headers: flow.headers }))
+        const previous = process.env.EYRA_REQUIRE_SALE_PRICES
+        process.env.EYRA_REQUIRE_SALE_PRICES = "true"
+        try {
+          for (const provider_id of ["pp_razorpay_razorpay", "pp_payu_payu", "pp_system_default"]) {
+            const response = await flow.attempt(api.post(
+              `/store/payment-collections/${collection.payment_collection.id}/payment-sessions`,
+              { provider_id }, { headers: flow.headers }
+            ))
+            expect(response.ok).toBe(false)
+          }
+          expect(await ordersForCart(cartId)).toEqual([])
+        } finally {
+          if (previous === undefined) delete process.env.EYRA_REQUIRE_SALE_PRICES
+          else process.env.EYRA_REQUIRE_SALE_PRICES = previous
+        }
+      })
+
+      it("protects an existing cart when only its product is migrated", async () => {
+        const customer = await flow.customer()
+        const cartId = await flow.cart(customer.email, [{ variantId: variant() }])
+        await prepare(cartId, customer.email)
+        const query = getContainer().resolve(ContainerRegistrationKeys.QUERY)
+        const { data } = await query.graph({
+          entity: "product_variant", fields: ["product_id"], filters: { id: variant() },
+        })
+        const productId = String(data[0].product_id)
+        const products = getContainer().resolve(Modules.PRODUCT)
+        await products.updateProducts(productId, { metadata: { eyra_require_sale: true } })
+        try {
+          const refused = await openRazorpay(cartId)
+          expect(refused.ok).toBe(false)
+          expect(refused.message).toContain("can no longer be bought")
+          await startSale()
+          const opened = await openRazorpay(cartId)
+          expect(opened.ok && opened.data.amount).toBe(SALE)
+        } finally {
+          await products.updateProducts(productId, { metadata: { eyra_require_sale: false } })
+        }
+      })
+
+      it("rejects draft and expired Sale lists for a protected cart", async () => {
+        const customer = await flow.customer()
+        const cartId = await flow.cart(customer.email, [{ variantId: variant() }])
+        await prepare(cartId, customer.email)
+        const previous = process.env.EYRA_REQUIRE_SALE_PRICES
+        process.env.EYRA_REQUIRE_SALE_PRICES = "true"
+        try {
+          for (const list of [{ status: "draft" }, { ends_at: new Date("2020-01-01") }]) {
+            await startSale(SALE, list)
+            expect((await openRazorpay(cartId)).ok).toBe(false)
+            await endSale()
+          }
+          expect(await ordersForCart(cartId)).toEqual([])
+        } finally {
+          if (previous === undefined) delete process.env.EYRA_REQUIRE_SALE_PRICES
+          else process.env.EYRA_REQUIRE_SALE_PRICES = previous
+        }
+      })
+
+      it("refuses a missing required Sale price before opening a payment", async () => {
+        const customer = await flow.customer()
+        const cartId = await flow.cart(customer.email, [{ variantId: variant() }])
+        await prepare(cartId, customer.email)
+        const previous = process.env.EYRA_REQUIRE_SALE_PRICES
+        process.env.EYRA_REQUIRE_SALE_PRICES = "true"
+        try {
+          const refused = await openRazorpay(cartId)
+          expect(refused.ok).toBe(false)
+          expect(refused.message).toContain("can no longer be bought")
+          expect(await ordersForCart(cartId)).toEqual([])
+        } finally {
+          if (previous === undefined) delete process.env.EYRA_REQUIRE_SALE_PRICES
+          else process.env.EYRA_REQUIRE_SALE_PRICES = previous
+        }
+      })
+
+      it("blocks checkout after a required sale ends, but honours a verified payment", async () => {
+        const { cartId, opened } = await paymentOpenedDuringSale()
+        await endSale()
+        const previous = process.env.EYRA_REQUIRE_SALE_PRICES
+        process.env.EYRA_REQUIRE_SALE_PRICES = "true"
+        try {
+          const refused = await complete(cartId)
+          expect(refused.ok).toBe(false)
+          expect(await ordersForCart(cartId)).toEqual([])
+          razorpay.pay(opened.razorpay_order_id)
+          const done = await complete(cartId)
+          expect(done.ok).toBe(true)
+          const order = await orderLines(done.data.order.id)
+          expect(Number(order.probe.compare_at_unit_price)).toBe(REGULAR)
+          expect(order.total).toBe(SALE)
+        } finally {
+          if (previous === undefined) delete process.env.EYRA_REQUIRE_SALE_PRICES
+          else process.env.EYRA_REQUIRE_SALE_PRICES = previous
+        }
+      })
+
       it("records a snapshot at the sale price when the payment opens", async () => {
         const { cartId, opened } = await paymentOpenedDuringSale()
         expect(opened.amount).toBe(SALE)
@@ -147,6 +264,9 @@ medusaIntegrationTestRunner({
 
         const service = getContainer().resolve(PAYMENT_SNAPSHOT_MODULE) as any
         const [snapshot] = await service.listPaymentPriceSnapshots({ cart_id: cartId })
+        expect(snapshot.lines).toContainEqual(expect.objectContaining({
+          variant_id: variant(), unit_price_paise: SALE * 100, mrp_paise: REGULAR * 100,
+        }))
         expect(snapshot).toMatchObject({
           payment_session_id: opened.payment_session_id,
           razorpay_order_id: opened.razorpay_order_id,
@@ -179,7 +299,9 @@ medusaIntegrationTestRunner({
         expect(done.data.type).toBe("order")
         const order = await orderLines(done.data.order.id)
         expect(order.total).toBe(SALE)
+        expect(order.pricingVersion).toBe(1)
         expect(Number(order.probe.unit_price)).toBe(SALE)
+        expect(Number(order.probe.compare_at_unit_price)).toBe(REGULAR)
         expect(razorpay.refunds).toHaveLength(0)
       })
 
@@ -319,6 +441,34 @@ medusaIntegrationTestRunner({
         const done = await complete(cartId)
         expect(done.ok && done.data.type).toBe("order")
         expect((await orderLines(done.data.order.id)).total).toBe(SALE)
+      })
+
+      it("blocks COD when a required Sale ends, even with a session already open", async () => {
+        await startSale()
+        const customer = await flow.customer()
+        const cartId = await flow.cart(customer.email, [{ variantId: variant() }])
+        await prepare(cartId, customer.email)
+        const previous = process.env.EYRA_REQUIRE_SALE_PRICES
+        process.env.EYRA_REQUIRE_SALE_PRICES = "true"
+        try {
+          await flow.setMode(cartId, "cod")
+          const collection = await flow.must(api.post("/store/payment-collections", { cart_id: cartId }, { headers: flow.headers }))
+          await flow.must(api.post(
+            `/store/payment-collections/${collection.payment_collection.id}/payment-sessions`,
+            { provider_id: "pp_system_default" }, { headers: flow.headers }
+          ))
+          await endSale()
+          expect((await complete(cartId)).ok).toBe(false)
+          expect(await ordersForCart(cartId)).toEqual([])
+          const pricing = await flow.attempt(api.post(
+            `/store/carts/${cartId}/payment-mode`, { mode: "cod" }, { headers: flow.headers }
+          ))
+          expect(pricing.ok).toBe(false)
+          expect((await flow.summary(cartId)).totals.items_subtotal).toBe(SALE)
+        } finally {
+          if (previous === undefined) delete process.env.EYRA_REQUIRE_SALE_PRICES
+          else process.env.EYRA_REQUIRE_SALE_PRICES = previous
+        }
       })
 
       it("Cash on Delivery always needs today's price", async () => {

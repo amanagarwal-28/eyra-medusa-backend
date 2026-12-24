@@ -1,6 +1,6 @@
 import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
 import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
-import { updateRegionsWorkflow } from "@medusajs/medusa/core-flows"
+import { createPriceListsWorkflow, deletePriceListsWorkflow, updateRegionsWorkflow } from "@medusajs/medusa/core-flows"
 import { loadCancellationContext } from "../../src/modules/order-dispatch/cancellation-context"
 import { getRefundGateway } from "../../src/modules/order-dispatch/refund-gateway"
 import { settleLatePayments } from "../../src/modules/payment-snapshot/late-payments"
@@ -161,6 +161,43 @@ medusaIntegrationTestRunner({
       })
 
       // ── Coming back from PayU ───────────────────────────────────────
+
+      it("keeps a paid Sale price and MRP when the list ends before PayU returns", async () => {
+        const { cartId } = await preparedCart()
+        const { result } = await createPriceListsWorkflow(container()).run({
+          input: { price_lists_data: [{
+            title: "PayU price test", description: "test", type: "sale", status: "active",
+            prices: [{ amount: 1399, currency_code: "inr", variant_id: variant() }],
+          } as never] },
+        })
+        const previous = process.env.EYRA_REQUIRE_SALE_PRICES
+        process.env.EYRA_REQUIRE_SALE_PRICES = "true"
+        let active = true
+        try {
+          const opened = await mustOpenPayu(cartId)
+          expect(opened.form.fields.amount).toBe("1399.00")
+          await deletePriceListsWorkflow(container()).run({ input: { ids: [result[0].id] } })
+          active = false
+          payu.pay(opened.txnid, "1399.00")
+          const paid = await returnFrom(signed(opened.form, "success"))
+          expect(paid.ok && paid.data.status).toBe("order")
+          const { data } = await query().graph({
+            entity: "order", fields: ["items.unit_price", "items.compare_at_unit_price", "metadata"],
+            filters: { id: paid.data.order_id },
+          })
+          const order = data[0] as any
+          expect(order.metadata.eyra_pricing_version).toBe(1)
+          expect(Number(order.items[0].unit_price)).toBe(1399)
+          expect(Number(order.items[0].compare_at_unit_price)).toBe(2000)
+          const customer = await flow.customer()
+          const fresh = await flow.cart(customer.email, [{ variantId: variant() }])
+          expect((await openPayu(fresh)).ok).toBe(false)
+        } finally {
+          if (previous === undefined) delete process.env.EYRA_REQUIRE_SALE_PRICES
+          else process.env.EYRA_REQUIRE_SALE_PRICES = previous
+          if (active) await deletePriceListsWorkflow(container()).run({ input: { ids: [result[0].id] } })
+        }
+      })
 
       it("a paid return places the order once, from PayU's own record, however often it is repeated", async () => {
         const { cartId } = await preparedCart()

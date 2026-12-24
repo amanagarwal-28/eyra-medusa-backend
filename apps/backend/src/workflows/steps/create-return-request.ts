@@ -21,6 +21,7 @@ type Input = {
     variant_id: string
     title: string
     price: number
+    mrp: number
     price_difference: number
     amount_due: number
   } | null
@@ -37,7 +38,9 @@ export const createReturnRequestStep = createStep(
       type: input.type,
       reason: input.reason,
       note: input.note ?? null,
-      items: toStoredItems(input.items),
+      items: toStoredItems(input.items.map((item) => input.replacement
+        ? { ...item, replacement_mrp: input.replacement.mrp }
+        : item)),
       status: "pending",
       paid_value: input.paid_value,
       fee_amount: input.fee_amount,

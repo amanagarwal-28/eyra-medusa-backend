@@ -8,6 +8,7 @@ import {
   updateProductsWorkflow,
   updateProductVariantsWorkflow,
 } from "@medusajs/medusa/core-flows"
+import { requiresSale } from "../../utils/selling-price"
 import { planPairSync, type PairProduct, type PairVariant } from "../../utils/anklet-pair"
 
 export type AnkletPairStatus =
@@ -24,6 +25,7 @@ export type AnkletPairStatus =
 
 type Row = {
   id: string
+  metadata?: Record<string, unknown> | null
   type?: { value?: string | null } | null
   options?: { title: string; values?: { value: string }[] }[]
   variants?: {
@@ -46,6 +48,7 @@ export async function loadPairProduct(container: MedusaContainer, productId: str
     fields: [
       "id",
       "type.value",
+      "metadata",
       "options.title",
       "options.values.value",
       "variants.id",
@@ -122,6 +125,7 @@ export async function loadPairProduct(container: MedusaContainer, productId: str
   return {
     id: row.id,
     type: row.type?.value ?? null,
+    manualPrices: requiresSale(row.metadata),
     options: (row.options ?? []).map((option) => ({
       title: option.title,
       values: (option.values ?? []).map((value) => value.value),

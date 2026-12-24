@@ -4,6 +4,8 @@ export type RequestedItem = {
   title: string
   quantity: number
   unit_price: number
+  /** Exchange only: the replacement MRP when the customer accepted the quote. */
+  replacement_mrp?: number
   /** What the customer paid for these units, GST included, after their share of any discount. */
   total: number
   variant_title?: string | null
