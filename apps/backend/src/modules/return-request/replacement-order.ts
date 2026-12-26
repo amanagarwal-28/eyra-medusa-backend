@@ -1,3 +1,4 @@
+import { fromStoredItems } from "./items"
 import type { MedusaContainer } from "@medusajs/framework/types"
 import { ContainerRegistrationKeys, MedusaError, Modules } from "@medusajs/framework/utils"
 import { createOrdersWorkflow } from "@medusajs/medusa/core-flows"
@@ -89,10 +90,11 @@ export async function createReplacementOrder(container: MedusaContainer, request
           quantity: 1,
           // The price the customer agreed to, not today's.
           unit_price: toNumber(request.replacement_price),
+          ...replacementMrp(request.items, toNumber(request.replacement_price)),
           is_tax_inclusive: false,
         },
       ],
-      metadata: { replacement_for_order: source.id, exchange_request_id: request.id },
+      metadata: { replacement_for_order: source.id, exchange_request_id: request.id, eyra_pricing_version: 1 },
     } as never,
   })
   const created = result as unknown as { id: string; items?: { id: string }[] }
@@ -171,4 +173,9 @@ async function ensureDispatched(container: MedusaContainer, orderId: string): Pr
     // The dispatch job picks the order up and retries, so this is not fatal.
     logger.error(`[exchange] could not start dispatch for replacement order ${orderId}: ${(error as Error).message}`)
   }
+}
+
+function replacementMrp(items: unknown, price: number) {
+  const mrp = fromStoredItems(items)[0]?.replacement_mrp
+  return mrp && mrp > price ? { compare_at_unit_price: mrp } : {}
 }

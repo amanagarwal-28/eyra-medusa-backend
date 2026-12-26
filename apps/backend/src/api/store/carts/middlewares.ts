@@ -1,8 +1,14 @@
 import type { MiddlewareRoute } from "@medusajs/framework/http"
+import { guardPaymentSession } from "./guard-payment-session"
 import { validatedBody } from "../../admin/validation-middleware"
 import { parseDiscountCode, parsePaymentMode } from "./validation"
 
 export const storeCartMiddlewares: MiddlewareRoute[] = [
+  {
+    matcher: "/store/payment-collections/:id/payment-sessions",
+    method: "POST",
+    middlewares: [guardPaymentSession],
+  },
   {
     matcher: "/store/carts/:id/payment-mode",
     method: "POST",

@@ -1,4 +1,4 @@
-import { plainInrPrice, unitsAvailable } from "../replacement"
+import { unitsAvailable } from "../replacement"
 
 const stock = (stocked: number, reserved: number, required = 1) => ({
   required_quantity: required,
@@ -15,20 +15,5 @@ describe("unitsAvailable", () => {
     expect(unitsAvailable({ id: "ring", inventory_items: [stock(5, 2)] })).toBe(3)
     expect(unitsAvailable({ id: "none", inventory_items: [] })).toBe(0)
     expect(unitsAvailable({ id: "free", manage_inventory: false })).toBe(Number.POSITIVE_INFINITY)
-  })
-})
-
-describe("plainInrPrice", () => {
-  it("takes the normal price, never a sale price-list price", () => {
-    const variant = {
-      id: "v",
-      price_set: {
-        prices: [
-          { amount: 1200, currency_code: "inr", rules_count: 0, price_list_id: "plist_sale" },
-          { amount: 1500, currency_code: "inr", rules_count: 0, price_list_id: null },
-        ],
-      },
-    }
-    expect(plainInrPrice(variant)).toBe(1500)
   })
 })

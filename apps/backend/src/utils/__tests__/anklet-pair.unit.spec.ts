@@ -217,3 +217,12 @@ describe("planPairSync", () => {
     expect(planPairSync(fresh({ variants: [variant({ inr: null })] })).kind).toBe("skip")
   })
 })
+
+it("keeps manually configured Pair MRP and Sale prices while checking stock links", () => {
+  const product = { ...packed(4900), manualPrices: true }
+  product.variants[0].listPrices = [{ id: "single", price_list_id: "sale", amount: 1399 }]
+  product.variants[1].listPrices = [{ id: "pair", price_list_id: "sale", amount: 2500 }]
+  expect(planPairSync(product)).toEqual({ kind: "in_sync" })
+  product.variants[1].inventory[0].required_quantity = 1
+  expect(planPairSync(product)).toMatchObject({ kind: "apply", reprice: null, listPrices: [], relink: { variant_id: "variant_pair" } })
+})

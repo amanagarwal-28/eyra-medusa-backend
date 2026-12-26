@@ -40,6 +40,7 @@ export type PairVariant = {
 }
 
 export type PairProduct = {
+  manualPrices?: boolean
   id: string
   type: string | null
   options: { title: string; values: string[] }[]
@@ -167,6 +168,7 @@ export function planPairSync(product: PairProduct): PairPlan {
     const amount = pairPrice(single.inr.amount)
     const pair = product.variants.find((variant) => variant.options[PACK_OPTION] === PAIR)
     if (!pair) {
+      if (product.manualPrices) return { kind: "skip", reason: "configure the Pair and its prices in Admin" }
       const kept = Object.fromEntries(Object.entries(single.options).filter(([title]) => title !== PACK_OPTION))
       return {
         kind: "apply",
@@ -177,13 +179,14 @@ export function planPairSync(product: PairProduct): PairPlan {
         relink: null,
       }
     }
-    const reprice = pair.inr?.amount === amount ? null : { variant_id: pair.id, price_id: pair.inr?.id ?? null, amount }
-    const listPrices = planListPrices(single, pair)
+    const reprice = product.manualPrices || pair.inr?.amount === amount ? null : { variant_id: pair.id, price_id: pair.inr?.id ?? null, amount }
+    const listPrices = product.manualPrices ? [] : planListPrices(single, pair)
     const relink = planRelink(single, pair)
     if (!reprice && !listPrices.length && !relink) return { kind: "in_sync" }
     return { kind: "apply", restructure: null, createPair: null, reprice, listPrices, relink }
   }
 
+  if (product.manualPrices) return { kind: "skip", reason: "configure the Pack and its prices in Admin" }
   // No Pack option yet: only a one-variant anklet can be turned into Single and Pair.
   if (product.variants.length !== 1) {
     return { kind: "skip", reason: `${product.variants.length} variants and no ${PACK_OPTION} option` }

@@ -1,8 +1,8 @@
 import { ContainerRegistrationKeys, MedusaError } from "@medusajs/framework/utils"
 import type { MedusaContainer } from "@medusajs/framework/types"
 import { checkPaidSnapshot, loadCartPaymentState, snapshotFor } from "../../modules/payment-snapshot/check"
-import { GatewayUnavailableError, getGateway } from "../../modules/payment-snapshot/gateways"
-import { toPaise } from "../../modules/payment-snapshot/rules"
+import { GatewayUnavailableError, getGateway, sessionAttempt } from "../../modules/payment-snapshot/gateways"
+import { snapshotMatchesCart } from "../../modules/payment-snapshot/rules"
 import { stalePriceMessage } from "../../utils/stale-prices"
 import { findStaleCartPricesWorkflow } from "../find-stale-cart-prices"
 
@@ -52,10 +52,12 @@ async function validateSnapshotAmount(cartId: string, container: MedusaContainer
   if (!state || !session || !getGateway(session.provider_id)) return
   const snapshot = await snapshotFor(container, session.id)
   if (!snapshot) return
-  if (toPaise(session.amount) !== snapshot.amount_paise || toPaise(state.cart.total) !== snapshot.amount_paise) {
+  // Equal totals can hide a changed variant, quantity or MRP. Check the
+  // same attempt and lines here as when honouring an expired Sale price.
+  if (!snapshotMatchesCart(snapshot, state.cart, session, sessionAttempt(session).ref).honoured) {
     throw new MedusaError(
       MedusaError.Types.NOT_ALLOWED,
-      "The amount due changed after the payment was opened. Please review your cart and try again."
+      "The cart changed after the payment was opened. Please review your cart and try again."
     )
   }
 }

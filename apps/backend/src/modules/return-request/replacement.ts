@@ -1,5 +1,7 @@
 import type { MedusaContainer } from "@medusajs/framework/types"
-import { ContainerRegistrationKeys } from "@medusajs/framework/utils"
+import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
+import type { IPricingModuleService } from "@medusajs/framework/types"
+import { requiresSale, sellingPrice } from "../../utils/selling-price"
 import { TOTE_SKU } from "../../utils/commerce-rules"
 
 /**
@@ -13,6 +15,7 @@ export type Replacement = {
   title: string
   sku: string | null
   price: number
+  mrp: number
 }
 
 type VariantRow = {
@@ -22,23 +25,11 @@ type VariantRow = {
   manage_inventory?: boolean | null
   allow_backorder?: boolean | null
   product?: { title?: string | null; status?: string | null; metadata?: Record<string, unknown> | null } | null
-  price_set?: {
-    prices?: { amount?: unknown; currency_code?: string | null; rules_count?: number | null; price_list_id?: string | null }[]
-  } | null
+  price_set?: { id: string } | null
   inventory_items?: {
     required_quantity?: unknown
     inventory?: { location_levels?: { stocked_quantity?: unknown; reserved_quantity?: unknown }[] | null } | null
   }[] | null
-}
-
-/** The price in rupees: the plain INR price, with no rules attached to it and not from a sale price list. */
-export function plainInrPrice(variant: VariantRow): number | null {
-  const prices = (variant.price_set?.prices ?? []).filter(
-    (price) => (price.currency_code ?? "").toLowerCase() === "inr" && !price.price_list_id
-  )
-  const plain = prices.find((price) => !price.rules_count) ?? prices[0]
-  const amount = Number(plain?.amount)
-  return Number.isFinite(amount) ? amount : null
 }
 
 /** Units of the variant that can be sold. An anklet Pair takes two of its stock item, so 3 anklets are 1 Pair. */
@@ -72,10 +63,7 @@ export async function loadReplacement(container: MedusaContainer, variantId: str
       "product.title",
       "product.status",
       "product.metadata",
-      "price_set.prices.amount",
-      "price_set.prices.currency_code",
-      "price_set.prices.rules_count",
-      "price_set.prices.price_list_id",
+      "price_set.id",
       "inventory_items.required_quantity",
       "inventory_items.inventory.location_levels.stocked_quantity",
       "inventory_items.inventory.location_levels.reserved_quantity",
@@ -87,8 +75,13 @@ export async function loadReplacement(container: MedusaContainer, variantId: str
   if (!variant || variant.product?.status !== "published" || hidden === true || hidden === "true" || variant.sku === TOTE_SKU) {
     return { ok: false, error: "That replacement is not available." }
   }
-  const price = plainInrPrice(variant)
-  if (price === null || price <= 0) return { ok: false, error: "That replacement is not available." }
+  if (!variant.price_set?.id) return { ok: false, error: "That replacement is not available." }
+  const pricing = container.resolve<IPricingModuleService>(Modules.PRICING)
+  const [calculated] = await pricing.calculatePrices(
+    { id: [variant.price_set.id] }, { context: { currency_code: "inr", quantity: 1 } }
+  )
+  const pair = sellingPrice(calculated, requiresSale(variant.product.metadata))
+  if (!pair) return { ok: false, error: "That replacement is not available." }
   if (unitsAvailable(variant) < 1) return { ok: false, error: "That replacement is out of stock right now." }
 
   const title = variant.product?.title ?? "Item"
@@ -99,7 +92,7 @@ export async function loadReplacement(container: MedusaContainer, variantId: str
       variant_id: variant.id,
       title: !option || option === "Default Title" || option === title ? title : `${title} (${option})`,
       sku: variant.sku ?? null,
-      price,
+      ...pair,
     },
   }
 }
